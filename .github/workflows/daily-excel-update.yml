@@ -1,0 +1,34 @@
+name: Daily Excel update
+
+# Runs on GitHub's servers, so the daily commit happens even when the laptop is off.
+# Times are UTC (India is UTC+5:30): 04:45 UTC = 10:15 IST, 15:30 UTC = 21:00 IST.
+
+on:
+  schedule:
+    - cron: "45 4 * * *"
+    - cron: "30 15 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-excel-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Commit and push today's update
+        run: python daily_push.py

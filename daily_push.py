@@ -334,8 +334,57 @@ def pending_days(today: dt.date) -> list[dt.date]:
     return [d for d in date_range(START_DATE, last) if d not in done]
 
 
+def sync_with_remote() -> None:
+    """Pick up commits made by the other runner before deciding what is pending.
+
+    The GitHub Actions runner works with the laptop off, so the local task has to
+    fetch first - otherwise both would answer "nothing to do" differently and the
+    local copy would create duplicate commits and fail to push.
+    """
+    remote_url = origin_url()
+    if not remote_url:
+        return
+    git("fetch", "--quiet", "origin", BRANCH, check=False)
+    remote_ref = f"origin/{BRANCH}"
+    behind = git("rev-list", "--count", f"HEAD..{remote_ref}", check=False).strip()
+    ahead = git("rev-list", "--count", f"{remote_ref}..HEAD", check=False).strip()
+    try:
+        behind_n, ahead_n = int(behind or 0), int(ahead or 0)
+    except ValueError:
+        return
+    if not behind_n:
+        return
+    if not ahead_n:
+        if git("merge", "--ff-only", "--quiet", remote_ref, check=False):
+            log(f"fast-forwarded to {remote_ref} ({behind_n} commit(s) from the cloud runner)")
+        return
+    result = subprocess.run(
+        [GIT_BIN, "pull", "--rebase", "--autostash", "--quiet", "origin", BRANCH],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode == 0:
+        log(f"rebased local commits onto {remote_ref}")
+    else:
+        git("rebase", "--abort", check=False)
+        log("could not rebase onto the remote - keeping local commits for the next run")
+
+
 def finish_cleanly() -> None:
-    """After END_DATE there is nothing left to do - retire the scheduled task."""
+    """After END_DATE there is nothing left to do - retire whichever runner is active."""
+    if os.environ.get("GITHUB_ACTIONS"):
+        workflow = ROOT / ".github" / "workflows" / "daily-excel-update.yml"
+        if workflow.exists():
+            workflow.unlink()
+            git("add", "-A")
+            git("commit", "-m", f"Retire the daily Excel automation after {END_DATE}")
+            push([])
+        log(f"streak finished on {END_DATE} - removed the scheduled workflow")
+        return
+    if os.name != "nt":
+        log(f"streak finished on {END_DATE} - nothing left to do")
+        return
     out = subprocess.run(
         ["schtasks", "/Delete", "/TN", TASK_NAME, "/F"],
         capture_output=True,
@@ -387,6 +436,7 @@ def main(argv: list[str]) -> int:
 
     ensure_repo()
     ensure_identity()
+    sync_with_remote()
 
     if args.push_only:
         return 0 if push([]) else 1
