@@ -1,0 +1,8 @@
+# secrets
+.github_token
+
+# runtime state
+logs/
+*.tmp
+__pycache__/
+_selftest/
