@@ -7,15 +7,13 @@ daily_push.py in the background every day.
     python install_task.py --remove   # delete it
     python install_task.py --run-now  # start it right away, once
 
-The task runs with pythonw.exe (no console window), once a day, and also a couple of
-minutes after you log in so a day the PC was off gets caught up.
+The task runs with pythonw.exe (no console window) twice a day, and Windows catches up a
+run that was missed because the PC was off.
 """
 
 from __future__ import annotations
 
 import argparse
-import getpass
-import os
 import subprocess
 import sys
 import tempfile
@@ -29,14 +27,21 @@ RUN_AT = "20:00"
 
 
 def pythonw() -> Path:
-    exe = Path(sys.executable)
-    candidate = exe.with_name("pythonw.exe")
-    return candidate if candidate.exists() else exe
+    """Prefer the regular Windows installation over whatever python started us."""
+    candidates = [
+        Path.home() / "AppData/Local/Programs/Python/Python313/pythonw.exe",
+        Path(sys.executable).with_name("pythonw.exe"),
+        Path(sys.executable),
+    ]
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    return Path(sys.executable)
 
 
 def build_xml() -> str:
     start = "2026-11-27T20:00:00"
-    user = f"{os.environ.get('USERDOMAIN', '')}\\{getpass.getuser()}" if os.environ.get("USERDOMAIN") else getpass.getuser()
+    morning = "2026-11-27T09:30:00"
     return f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
@@ -51,15 +56,17 @@ def build_xml() -> str:
         <DaysInterval>1</DaysInterval>
       </ScheduleByDay>
     </CalendarTrigger>
-    <LogonTrigger>
+    <CalendarTrigger>
+      <StartBoundary>{morning}</StartBoundary>
       <Enabled>true</Enabled>
-      <Delay>PT2M</Delay>
-    </LogonTrigger>
+      <ScheduleByDay>
+        <DaysInterval>1</DaysInterval>
+      </ScheduleByDay>
+    </CalendarTrigger>
   </Triggers>
   <Principals>
     <Principal id="Author">
-      <UserId>{escape(user)}</UserId>
-      <LogonType>InteractiveToken</LogonType>
+        <LogonType>InteractiveToken</LogonType>
       <RunLevel>LeastPrivilege</RunLevel>
     </Principal>
   </Principals>
@@ -116,7 +123,7 @@ def install() -> int:
     print(result.stdout.strip() or result.stderr.strip())
     if result.returncode != 0:
         return result.returncode
-    print(f"scheduled task '{TASK_NAME}' created: daily at {RUN_AT}, plus a catch-up run after logon")
+    print(f"scheduled task '{TASK_NAME}' created: daily at 09:30 and {RUN_AT}, missed runs are caught up")
     return 0
 
 

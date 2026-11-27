@@ -28,6 +28,7 @@ import datetime as dt
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
 import traceback
@@ -50,9 +51,12 @@ TASK_NAME = "ExcelDailyGitHubPush"
 TOKEN_FILE = ROOT / ".github_token"       # git-ignored, never committed
 LOG_DIR = ROOT / "logs"
 LOG_FILE = LOG_DIR / "auto_push.log"
-PUSH_RETRIES = 3
-RETRY_DELAY_SECONDS = 20
+PUSH_RETRIES = 5
+RETRY_DELAY_SECONDS = 30
 # --------------------------------------------------------------------------- #
+
+# A task started by Windows Task Scheduler can have a slim PATH, so resolve git once.
+GIT_BIN = shutil.which("git") or str(Path("C:/Program Files/Git/cmd/git.exe"))
 
 MARKER_RE = re.compile(r"\[auto-daily (\d{4}-\d{2}-\d{2})\]")
 MODIFIED_RE = re.compile(r"(<dcterms:modified[^>]*>)([^<]*)(</dcterms:modified>)")
@@ -108,7 +112,7 @@ def git(*args: str, env: dict[str, str] | None = None, check: bool = True) -> st
     if os.name == "nt":
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     proc = subprocess.run(
-        ["git", *args],
+        [GIT_BIN, *args],
         cwd=str(ROOT),
         capture_output=True,
         text=True,
@@ -136,7 +140,7 @@ def ensure_identity() -> None:
 
 def has_commits() -> bool:
     proc = subprocess.run(
-        ["git", "rev-parse", "--verify", "HEAD"],
+        [GIT_BIN, "rev-parse", "--verify", "HEAD"],
         cwd=str(ROOT),
         capture_output=True,
         text=True,
@@ -176,7 +180,7 @@ def _read_token() -> str:
 
 def origin_url() -> str:
     proc = subprocess.run(
-        ["git", "remote", "get-url", "origin"],
+        [GIT_BIN, "remote", "get-url", "origin"],
         cwd=str(ROOT),
         capture_output=True,
         text=True,
@@ -184,18 +188,26 @@ def origin_url() -> str:
     return proc.stdout.strip().splitlines()[0] if proc.returncode == 0 and proc.stdout.strip() else ""
 
 
-def _ssl_fallback() -> None:
+_ssl_fallback_done = False
+
+
+def _ssl_fallback() -> bool:
     """Some Git-for-Windows setups reject GitHub's certificate through schannel.
 
     Switching just this repository to the openssl backend with the CA bundle that
-    ships with Git fixes it, and does not touch any global setting.
+    ships with Git fixes it, and does not touch any global setting. Tried once per run.
     """
+    global _ssl_fallback_done
+    if _ssl_fallback_done:
+        return False
+    _ssl_fallback_done = True
     bundle = Path("C:/Program Files/Git/mingw64/etc/ssl/certs/ca-bundle.crt")
     if not bundle.exists():
-        return
+        return False
     git("config", "http.sslBackend", "openssl", check=False)
     git("config", "http.sslCAInfo", str(bundle).replace("\\", "/"), check=False)
     log("switched this repository to the openssl TLS backend (schannel rejected the certificate)")
+    return True
 
 
 def authenticate(url: str, token: str) -> str:
@@ -207,7 +219,7 @@ def authenticate(url: str, token: str) -> str:
     return url.replace("https://", f"https://x-access-token:{token}@", 1)
 
 
-def push(pending: list[dt.date], allow_ssl_fallback: bool = True) -> bool:
+def push(pending: list[dt.date]) -> bool:
     url = origin_url()
     if not url:
         log("no git remote configured yet - commits are saved locally, push skipped")
@@ -217,7 +229,7 @@ def push(pending: list[dt.date], allow_ssl_fallback: bool = True) -> bool:
     last_error = ""
     for attempt in range(1, PUSH_RETRIES + 1):
         proc = subprocess.run(
-            ["git", "push", target, f"HEAD:refs/heads/{BRANCH}"],
+            [GIT_BIN, "push", target, f"HEAD:refs/heads/{BRANCH}"],
             cwd=str(ROOT),
             capture_output=True,
             text=True,
@@ -229,10 +241,9 @@ def push(pending: list[dt.date], allow_ssl_fallback: bool = True) -> bool:
             git("update-ref", f"refs/remotes/origin/{BRANCH}", "HEAD", check=False)
             return True
         last_error = _scrub(((proc.stdout or "") + (proc.stderr or "")).strip())
-        log(f"push attempt {attempt}/{PUSH_RETRIES} failed: {last_error}")
-        if "UNTRUSTED_ROOT" in last_error or "certificate" in last_error.lower():
-            _ssl_fallback()
-            return push(pending, allow_ssl_fallback=False)
+        log(f"push attempt {attempt}/{PUSH_RETRIES} failed (exit {proc.returncode}): {last_error or '(no output)'}")
+        if ("UNTRUSTED_ROOT" in last_error or "SEC_E" in last_error) and _ssl_fallback():
+            continue
         if attempt < PUSH_RETRIES:
             import time
 
